@@ -350,3 +350,101 @@ def test_site_follows_the_login(monkeypatch):
     assert {c.domain for c in client.http.cookies} == {".2dehands.be"}
     again = mp_api.Marktplaats(store.CONFIG_DIR + "/state-test5.json")       # na een herstart
     assert again.site == "2dehands" and again.has_login()
+
+
+# --- verwijderen: direct, maar nooit zonder backup ------------------------------
+
+def test_delete_without_backup_backs_up_first_then_deletes(mp, monkeypatch):
+    monkeypatch.setattr(worker, "_jobs", {})
+    message = worker.delete_now("m700", "Zonder backup")
+    assert mp.deleted == ["m700"] and worker.has_backup("m700")
+    assert message == "backup gemaakt, verwijderd"
+    assert worker.jobs()[0]["status"] == "klaar" and worker.jobs()[0]["run_at"] <= time.time()
+
+
+def test_delete_with_backup_deletes_right_away(mp, monkeypatch):
+    monkeypatch.setattr(worker, "_jobs", {})
+    worker.do_backup("m701")
+    mp.downloaded.clear()
+    mp.fail["read"] = (MarktplaatsError("mag niet opnieuw gelezen worden"), "m701")
+    assert worker.delete_now("m701") == "verwijderd"
+    assert mp.deleted == ["m701"] and mp.downloaded == []
+
+
+def test_delete_is_refused_when_no_backup_can_be_made(mp, monkeypatch):
+    monkeypatch.setattr(worker, "_jobs", {})
+    mp.fail["read"] = (MarktplaatsError("site weg"), "m702")
+    with pytest.raises(MarktplaatsError, match="niet verwijderd"):
+        worker.delete_now("m702")
+    assert mp.deleted == [] and worker.jobs()[0]["status"] == "mislukt"
+
+
+def test_delete_in_dry_run_makes_the_backup_but_deletes_nothing(mp, monkeypatch):
+    monkeypatch.setattr(worker, "_jobs", {})
+    store.save_settings({"dry_run": True})
+    assert worker.delete_now("m703").endswith("proef: niets verwijderd")
+    assert mp.deleted == [] and worker.has_backup("m703")
+
+
+def test_delete_cancels_waiting_jobs_and_waits_for_none(mp, monkeypatch):
+    monkeypatch.setattr(worker, "_jobs", {})
+    waiting = worker.enqueue("repost", "m704", "Wacht", delay=300)
+    worker.delete_now("m704")
+    assert mp.deleted == ["m704"]
+    assert next(j for j in worker.jobs() if j["id"] == waiting["id"])["status"] == "geannuleerd"
+
+    running = worker.enqueue("repost", "m705", "Bezig", delay=0)
+    worker._set(running, status="bezig")
+    with pytest.raises(MarktplaatsError, match="loopt nu een opdracht"):
+        worker.delete_now("m705")
+    assert "m705" not in mp.deleted
+
+
+# --- concepten -----------------------------------------------------------------
+
+def _make_draft(draft_id, **extra):
+    import json
+    import os
+    d = os.path.join(store.BACKUP_DIR, "_concepten", draft_id, "photos")
+    os.makedirs(d)
+    open(os.path.join(d, "001.jpg"), "wb").write(b"jpeg")
+    draft = {"title": "Lamp", "description": "Regel 1\nRegel <2>", "condition": "Nieuw", "attributes": {"Kleur": "grijs"},
+             "category": {"l1": "504", "l2": "1622", "label": "Lampen"}, "delivery": "Ophalen of Verzenden",
+             "carriers": ["postnl"], "package": "M", "price": None, "bidding": False, "min_bid": None, **extra}
+    json.dump(draft, open(os.path.join(d, "..", "draft.json"), "w"))
+
+
+def test_draft_is_placed_once_it_has_a_price_and_then_removed(mp):
+    placed = []
+    mp.place = lambda form, photos, price=None, min_bid=None, dry_run=False, draft=None: (
+        placed.append((draft["title"], len(photos))) or {"item_id": "m95", "url": ""})
+    _make_draft("lamp")
+    assert store.list_drafts()[0]["photos"] == 1 and store.list_backups() == []
+    with pytest.raises(MarktplaatsError, match="prijs"):
+        worker.do_place_draft("lamp")
+    store.save_draft("lamp", {"price": 25.0, "id": "hack", "condition": "Gebruikt"})
+    assert store.load_draft("lamp")["condition"] == "Nieuw"          # only the editable fields
+    assert worker.do_place_draft("lamp").startswith("geplaatst als m95")
+    assert placed == [("Lamp", 1)] and store.list_drafts() == [] and store.history()[0]["action"] == "geplaatst uit concept"
+    with pytest.raises(ValueError):
+        store.load_draft("../config")
+
+
+def test_draft_form_matches_attributes_and_shipping_of_the_category():
+    client = mp_api.Marktplaats(store.CONFIG_DIR + "/state-test6.json")
+    new = {"adDetails": {"locale": "nl-NL"}, "category": {"l1Id": "504", "l2Id": "1622"},
+           "attributeDetails": {"attributes": {"singleSelect": [
+               {"label": "Conditie", "attributeHTMLName": "singleSelectAttribute[condition]", "values": [{"key": "Nieuw", "value": "Nieuw"}]},
+               {"label": "Kleur", "attributeHTMLName": "singleSelectAttribute[color]", "values": [{"key": "Grijs", "value": "Grijs"}]},
+               {"label": "Merk", "attributeHTMLName": "singleSelectAttribute[brand]", "values": [{"key": "Philips", "value": "Philips"}]}]}},
+           "shipping": {"isShippingAvailable": True, "shippingMethods": [{"id": "postnl"}, {"id": "dhl-nl"}], "shippingPackages": [{"id": "S"}, {"id": "M"}]},
+           "contacts": {"contactInfo": {"postCode": "1234AB"}}}
+    form = client.draft_form({"title": "Lamp", "description": "Regel 1\nRegel <2>", "condition": "Nieuw", "attributes": {"Kleur": "grijs"},
+                              "carriers": ["postnl"], "package": "M", "price": 25, "bidding": True, "min_bid": 20}, new)
+    assert form["attributeDetails"]["prefillValues"] == {"singleSelectAttribute[condition]": "Nieuw", "singleSelectAttribute[color]": "Grijs"}
+    assert form["adDetails"]["description"]["nl-NL"] == "Regel 1<br/>Regel &lt;2&gt;"
+    assert [m["isSelected"] for m in form["shipping"]["shippingMethods"]] == [True, False]
+    assert [p["isSelected"] for p in form["shipping"]["shippingPackages"]] == [False, True]
+    fields = client.build_fields(form, dict(new, form={}, price={"priceTypes": [{"value": "FIXED"}]}), "9", [("id", "url")])
+    assert ("price.value", "25,00") in fields and ("price.minimumBidPrice", "20,00") in fields and ("price.typeValue", "MIN_BID") in fields
+    assert ("packageSize", "M") in fields and ("shippingMethod", "postnl") in fields and ("shippingMethod", "dhl-nl") not in fields

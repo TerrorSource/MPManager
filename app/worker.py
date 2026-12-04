@@ -22,8 +22,8 @@ client = None                # set by app.py
 
 KINDS = {"backup": "Backup", "repost": "Herplaatsen", "repost_adjust": "Herplaatsen + aanpassen",
          "auto_repost": "Automatisch herplaatsen", "price": "Prijs aanpassen",
-         "place": "Plaatsen uit backup", "delete": "Verwijderen"}
-HOLD = {"repost", "repost_adjust", "price", "place", "delete"}     # kinds that wait before they run
+         "place": "Plaatsen uit backup", "draft": "Plaatsen uit concept", "delete": "Verwijderen"}
+HOLD = {"repost", "repost_adjust", "price", "place", "draft"}     # kinds that wait before they run; deleting is immediate
 RESTART_GRACE = 30                            # a restored job runs no sooner than this after the start
 CHECK_INTERVAL = 3600                         # how often the scheduler looks at the ads
 TICK = 20
@@ -157,14 +157,94 @@ def do_price(item_id, price, min_bid=None):
     return f"prijs aangepast ({note})" + (f"; {later}" if later else "")
 
 
+def do_place_draft(draft_id):
+    """A concept goes online; it then has a backup like any other ad, and the concept itself is removed."""
+    draft = store.load_draft(draft_id)
+    if not draft:
+        raise MarktplaatsError("Dit concept bestaat niet meer.")
+    if not draft.get("price"):
+        raise MarktplaatsError("Vul eerst een prijs in.")
+    dry = store.settings()["dry_run"]
+    result = client.place(None, store.draft_photos(draft_id), dry_run=dry, draft=draft)
+    if dry:
+        log(f"PROEF: concept '{draft['title']}' zou geplaatst worden met {len(result['fields'])} velden; niets verstuurd.")
+        return "proef: voorbereid, niets verstuurd"
+    new_id = result["item_id"]
+    store.record("geplaatst uit concept", draft["title"], None, new_id)
+    log(f"Concept '{draft['title']}' geplaatst als {new_id}.")
+    later = _backup_new(new_id)
+    store.delete_draft(draft_id)
+    return f"geplaatst als {new_id}" + (f"; {later}" if later else "")
+
+
+def has_backup(item_id):
+    """A backup a repost can be made from: the form and at least one photo."""
+    meta = store.read_meta(item_id) or {}
+    return bool(meta.get("photos")) and not meta.get("partial")
+
+
 def do_delete(item_id):
+    """
+    Delete, but never without a backup: if there is none yet, make it first.
+    If that backup fails the ad stays online. A backup that can only be partial
+    (the site no longer offers the ad for editing) is the best there is, and
+    then the delete goes ahead.
+    """
+    made = None
+    if not has_backup(item_id):
+        try:
+            made = do_backup(item_id)
+        except (MarktplaatsError, AuthError) as e:
+            raise MarktplaatsError(f"Geen backup te maken ({e.args[0]}); de advertentie is niet verwijderd.") from e
+    note = ("backup gemaakt, " if made and not made["partial"] else
+            "alleen een onvolledige backup mogelijk, " if made else "")
     if store.settings()["dry_run"]:
         log(f"PROEF: {item_id} zou verwijderd worden; niets verstuurd.")
-        return "proef: niets verwijderd"
+        return note + "proef: niets verwijderd"
     client.delete(item_id)
     store.record("verwijderd", (store.read_meta(item_id) or {}).get("title") or item_id, item_id)
     log(f"Advertentie {item_id} verwijderd van {client.site_name}.")
-    return "verwijderd"
+    return note + "verwijderd"
+
+
+_delete_lock = threading.Lock()
+
+
+def delete_now(item_id, title=None):
+    """
+    Delete right away instead of through the queue. Refused while a job of this
+    ad is running; jobs of this ad that are still waiting are cancelled, since
+    they would act on an ad that is gone. Shows up in the queue as done/failed.
+    """
+    with _lock:
+        if any(j["item_id"] == item_id and j["status"] == "bezig" for j in _jobs.values()):
+            raise MarktplaatsError("Er loopt nu een opdracht voor deze advertentie; probeer het zo opnieuw.")
+        job = {"id": next(_ids), "kind": "delete", "label": KINDS["delete"], "item_id": item_id,
+               "title": title or (store.read_meta(item_id) or {}).get("title") or item_id,
+               "status": "bezig", "message": "", "created": time.time(), "run_at": time.time(),
+               "price": None, "min_bid": None}
+        _jobs[job["id"]] = job
+        _save()
+    try:
+        with _delete_lock:
+            message = do_delete(item_id)
+    except (MarktplaatsError, AuthError) as e:
+        _fail(job, e.args[0], login=isinstance(e, AuthError))
+        raise
+    except Exception as e:
+        _fail(job, f"onverwachte fout: {type(e).__name__}: {e}")
+        raise MarktplaatsError(f"Verwijderen mislukt: {type(e).__name__}") from e
+    _set(job, status="klaar", message=message, finished=time.time())
+    if not message.endswith("proef: niets verwijderd"):
+        with _lock:
+            dropped = [j for j in _jobs.values() if j["item_id"] == item_id and j["status"] == "wacht"]
+            for j in dropped:
+                j.update(status="geannuleerd", message="advertentie is verwijderd")
+            if dropped:
+                _save()
+        for j in dropped:
+            log(f"Geannuleerd: {j['label'].lower()} van '{j['title']}' (advertentie is verwijderd).")
+    return message
 
 
 def _run(job):
@@ -177,6 +257,8 @@ def _run(job):
         return do_price(item_id, job.get("price"), job.get("min_bid"))
     if kind == "place":
         return do_restore(item_id)
+    if kind == "draft":
+        return do_place_draft(item_id.removeprefix("concept:"))
     return do_delete(item_id)
 
 

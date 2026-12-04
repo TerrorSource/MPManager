@@ -29,6 +29,7 @@ that lives outside the config folder: SECRET_KEY, or a generated key file.
   /identity/v2/two-factor-auth-setup/challenge    tokens for the code call
   /identity/v2/api/two-factor-auth/submit-verify-code
 """
+import html
 import json
 import os
 import re
@@ -655,20 +656,57 @@ class Marktplaats:
                    ("signature", f.get("signature", ""))]
         return fields
 
-    def place(self, form, photo_paths, price=None, min_bid=None, dry_run=False):
+    def draft_form(self, draft, new):
         """
-        Create a new ad from a backed-up form. Returns {'item_id', 'url'}, or
-        with dry_run the fields that would have been sent (nothing is uploaded
-        or posted, the tokens are left out).
+        A concept as the form a backup holds, filled in on the empty form of its
+        category: the condition and other attributes are matched on their label
+        to the options this category offers; shipping uses today's carriers and
+        package prices. What does not match is left out.
         """
+        locale = (new.get("adDetails") or {}).get("locale") or "nl-NL"
+        wanted = {k.strip().lower(): str(v) for k, v in (draft.get("attributes") or {}).items()}
+        wanted.setdefault("conditie", draft.get("condition") or "Nieuw")
+        prefill = {}
+        for attr in ((new.get("attributeDetails") or {}).get("attributes") or {}).get("singleSelect") or []:
+            value = wanted.get((attr.get("label") or "").strip().lower(), "").lower()
+            match = next((v.get("value") for v in attr.get("values") or []
+                          if value and value in ((v.get("value") or "").lower(), (v.get("key") or "").lower())), None)
+            if match and attr.get("attributeHTMLName"):
+                prefill[attr["attributeHTMLName"]] = match
+        ns = new.get("shipping") or {}
+        carriers = set(draft.get("carriers") or ["postnl", "dhl-nl"])
+        bidding = bool(draft.get("bidding"))
+        text = html.escape(draft.get("description") or "").replace("\n", "<br/>")     # the site stores the text as HTML
+        return {
+            "adDetails": {"title": {locale: draft.get("title") or ""}, "description": {locale: text}},
+            "category": new.get("category") or {},
+            "attributeDetails": {"prefillValues": prefill},
+            "price": {"typeValue": "MIN_BID" if bidding else "FIXED", "priceValue": draft.get("price"),
+                      "biddingEnabled": bidding, "minimumBidPrice": draft.get("min_bid")},
+            "shipping": {"deliveryMethods": [{"type": draft.get("delivery") or "Ophalen of Verzenden", "selected": True}],
+                         "shippingMethods": [{**m, "isSelected": m.get("id") in carriers} for m in ns.get("shippingMethods") or []],
+                         "shippingPackages": [{**p, "isSelected": p.get("id") == draft.get("package")}
+                                              for p in ns.get("shippingPackages") or []],
+                         "buyerProtectionConfig": ns.get("buyerProtectionConfig") or {}},
+            "contacts": new.get("contacts") or {},
+        }
+
+    def place(self, form, photo_paths, price=None, min_bid=None, dry_run=False, draft=None):
+        """
+        Create a new ad from a backed-up form, or from a concept (`draft`).
+        Returns {'item_id', 'url'}, or with dry_run the fields that would have
+        been sent (nothing is uploaded or posted, the tokens are left out).
+        """
+        if draft:
+            form = {"category": {"l1Id": (draft.get("category") or {}).get("l1"), "l2Id": (draft.get("category") or {}).get("l2")}}
         if not form:
             raise MarktplaatsError("Deze backup is onvolledig (geen formuliergegevens) en kan niet geplaatst worden.")
         if not photo_paths:
-            raise MarktplaatsError("Deze backup heeft geen foto's.")
+            raise MarktplaatsError("Er zijn geen foto's om te plaatsen.")
         cat = form.get("category") or {}
         l1, l2 = cat.get("l1Id"), cat.get("l2Id")
         if not l1 or not l2:
-            raise MarktplaatsError("Categorie ontbreekt in de backup.")
+            raise MarktplaatsError("De categorie ontbreekt.")
 
         bucket = self._bucket(l1, l2)
         cfg, page = self._page(f"/plaats/{l1}/{l2}", params={"bucketId": bucket} if bucket else None)
@@ -686,6 +724,8 @@ class Marktplaats:
         xsrf = (new.get("form") or {}).get("xsrfToken")
         if not xsrf:
             raise MarktplaatsError(f"Geen formuliertoken gekregen van {self.site_name}.")
+        if draft:
+            form = self.draft_form(draft, new)
 
         if dry_run:
             images = [(f"<foto {os.path.basename(p)}>", "") for p in photo_paths]

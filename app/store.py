@@ -451,3 +451,69 @@ def prune_backups(max_age_days, live_ids):
     if removed:
         log(f"{len(removed)} backup(s) ouder dan {max_age_days} dagen opgeruimd.")
     return removed
+
+
+# ---- concepts ------------------------------------------------------------
+#
+# Ads that are ready but not online yet, each in its own folder:
+#
+#   backups/_concepten/<id>/
+#       draft.json   title, description, category, condition, delivery, price
+#       photos/      001.jpg, 002.jpg, ... uploaded in this order
+
+DRAFT_ID = r"[a-z0-9][a-z0-9-]{0,80}"
+DRAFT_FIELDS = ("title", "description", "price", "bidding", "min_bid", "category", "note")
+
+
+def _drafts_dir():
+    return os.path.join(BACKUP_DIR, "_concepten")
+
+
+def _draft_dir(draft_id):
+    if not re.fullmatch(DRAFT_ID, str(draft_id)):
+        raise ValueError(f"ongeldig concept: {draft_id}")
+    return os.path.join(_drafts_dir(), draft_id)
+
+
+def draft_photos(draft_id):
+    photo_dir = os.path.join(_draft_dir(draft_id), "photos")
+    if not os.path.isdir(photo_dir):
+        return []
+    return [os.path.join(photo_dir, n) for n in sorted(os.listdir(photo_dir))
+            if n.lower().endswith((".jpg", ".jpeg", ".png"))]
+
+
+def load_draft(draft_id):
+    draft = _read(os.path.join(_draft_dir(draft_id), "draft.json"))
+    return {**draft, "id": draft_id} if isinstance(draft, dict) else None
+
+
+def list_drafts():
+    if not os.path.isdir(_drafts_dir()):
+        return []
+    out = []
+    for name in sorted(os.listdir(_drafts_dir())):
+        if re.fullmatch(DRAFT_ID, name):
+            draft = load_draft(name)
+            if draft:
+                out.append({**draft, "photos": len(draft_photos(name))})
+    return out
+
+
+def save_draft(draft_id, changes):
+    """Only the fields a person edits on the page; the rest stays as it was made."""
+    draft = load_draft(draft_id)
+    if not draft:
+        return None
+    draft.update({k: v for k, v in changes.items() if k in DRAFT_FIELDS})
+    draft.pop("id", None)
+    _atomic_write(os.path.join(_draft_dir(draft_id), "draft.json"), draft)
+    return load_draft(draft_id)
+
+
+def delete_draft(draft_id):
+    path = _draft_dir(draft_id)
+    if not os.path.isfile(os.path.join(path, "draft.json")):
+        return False
+    shutil.rmtree(path)
+    return True

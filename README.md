@@ -120,7 +120,9 @@ de sleutel kwijt, dan log je opnieuw in.
 - **Advertenties**: je live advertenties, met per stuk *Backup*, *Herplaatsen*,
   *Herplaatsen + aanpassen*, *Prijs aanpassen*, *Uitsluiten* en *Verwijderen*.
   Vink er meerdere aan om ze in één keer te backuppen, herplaatsen of
-  verwijderen; ze worden dan één voor één uitgevoerd.
+  verwijderen.
+- **Concepten**: advertenties die klaarstaan maar nog niet online zijn. Vul de
+  prijs in en klik *Plaatsen*.
 - **Backups**: wat er op schijf staat. Downloaden als zip, of als nieuwe
   advertentie plaatsen.
 - **Zoekopdrachten**: houd Marktplaats of 2dehands in de gaten op zoekwoorden
@@ -161,6 +163,23 @@ aanpassen; laat je dat leeg, dan blijft het zoals het was, maar nooit hoger dan
 de nieuwe prijs. Alleen voor advertenties met een vraagprijs (niet bij gratis,
 "bieden" zonder prijs of "zie omschrijving"). De oude prijs en de nieuwe staan
 in de geschiedenis.
+
+### Concepten
+
+Een concept is een advertentie die nog niet online staat: titel, beschrijving,
+categorie, conditie, levering en foto's liggen klaar, de prijs vul je zelf in.
+Je kunt titel, beschrijving, categorie (uit de voorgestelde), bieden en een
+notitie aanpassen. *Plaatsen* zet het concept in de wachtrij; zodra het online
+staat krijgt het een gewone backup en verdwijnt het concept. In proefmodus
+wordt alleen getoond wat er verstuurd zou worden.
+
+Kenmerken zoals conditie, kleur en merk worden bij het plaatsen gekoppeld aan
+de keuzes die de categorie op de site biedt; wat niet past wordt weggelaten.
+Een verplicht kenmerk dat ontbreekt, meldt de site als fout in de wachtrij.
+
+Concepten staan in `backups/_concepten/<naam>/` als `draft.json` met een map
+`photos/`. Nieuwe concepten maak je (nog) niet op de pagina aan, maar door
+zo'n map neer te zetten.
 
 ### Prijs aanpassen
 
@@ -203,12 +222,20 @@ Telegram-bot (het token versleuteld) worden bij de eerste start overgenomen; `re
 onaangeroerd en kan daarna weg. Dit gebeurt alleen zolang MPManager nog geen
 eigen `watcher.db` heeft.
 
+### Verwijderen
+
+Gebeurt direct, zonder wachtrij. Heeft de advertentie nog geen backup, dan
+wordt die eerst gemaakt; lukt dat niet, dan blijft de advertentie staan. Staat
+er voor die advertentie nog een opdracht in de wachtrij, dan wordt die
+geannuleerd. In proefmodus wordt de backup wel gemaakt, maar niets verwijderd.
+
 ### Wachtrij
 
-Alles wat iets verandert op de site gaat door een wachtrij, één tegelijk. Na
-een klik op *Herplaatsen*, *Prijs aanpassen*, *Plaatsen* of *Verwijderen* wacht
-de opdracht eerst een willekeurige 30–90 seconden (instelbaar); in die tijd kun
-je hem nog annuleren. Zo komen klikken nooit als één stoot bij de site aan.
+Herplaatsen, prijs aanpassen, plaatsen uit een backup en backuppen gaan door een
+wachtrij, één tegelijk. Na een klik op *Herplaatsen*, *Prijs aanpassen* of
+*Plaatsen* wacht de opdracht eerst een willekeurige 30–90 seconden
+(instelbaar); in die tijd kun je hem nog annuleren. Zo komen klikken nooit als
+één stoot bij de site aan.
 
 De wachtrij staat op schijf. Na een herstart wacht wat wachtte gewoon verder.
 Een opdracht die op dat moment bezig was iets te veranderen wordt niet opnieuw

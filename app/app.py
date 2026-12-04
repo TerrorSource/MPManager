@@ -4,6 +4,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import zipfile
 
@@ -341,18 +342,32 @@ def api_price(item_id):
 
 @app.post("/api/ads/bulk")
 def api_bulk():
-    """The same action for several ads; they are queued one after the other."""
+    """
+    The same action for several ads. Backups and reposts are queued one after
+    the other; deleting happens right away, one ad after the other.
+    """
     data = body()
     kind = {"backup": "backup", "repost": "repost", "delete": "delete"}.get(data.get("action"))
     ads = [(item(a.get("item_id")), a.get("title")) for a in data.get("ads") or [] if isinstance(a, dict)]
     if not kind or not ads:
         raise MarktplaatsError("Kies een actie en minstens één advertentie.")
+    if kind == "delete":
+        done, failed = 0, []
+        for item_id, title in ads:
+            try:
+                worker.delete_now(item_id, title)
+                done += 1
+            except (MarktplaatsError, AuthError) as e:
+                failed.append(f"{title or item_id}: {e.args[0]}")
+        return jsonify({"done": done, "failed": failed, "dry_run": store.settings()["dry_run"]})
     return jsonify({"queued": len(worker.enqueue_many(kind, ads))})
 
 
 @app.post("/api/ads/<item_id>/delete")
 def api_delete(item_id):
-    return queued("delete", item_id, body().get("title"))
+    """Right away, not through the queue; a backup is made first if there is none."""
+    message = worker.delete_now(item(item_id), body().get("title"))
+    return jsonify({"message": message, "dry_run": store.settings()["dry_run"]})
 
 
 @app.post("/api/ads/<item_id>/exclude")
@@ -409,6 +424,69 @@ def api_backup_place(item_id):
 @app.delete("/api/backups/<item_id>")
 def api_backup_delete(item_id):
     return jsonify({"ok": store.delete_backup(item(item_id))})
+
+
+# ---- concepts ------------------------------------------------------------------
+
+def draft(draft_id):
+    found = store.load_draft(draft_id) if re.fullmatch(store.DRAFT_ID, draft_id) else None
+    if not found:
+        raise MarktplaatsError("Concept niet gevonden.")
+    return found
+
+
+@app.get("/api/drafts")
+def api_drafts():
+    return jsonify({"drafts": store.list_drafts()})
+
+
+@app.get("/api/drafts/<draft_id>/photo/<int:n>")
+def api_draft_photo(draft_id, n):
+    paths = store.draft_photos(draft(draft_id)["id"])
+    if not 1 <= n <= len(paths):
+        return jsonify({"error": "geen foto"}), 404
+    return send_file(paths[n - 1], mimetype="image/jpeg", max_age=3600)
+
+
+@app.patch("/api/drafts/<draft_id>")
+def api_draft_save(draft_id):
+    current, data, changes = draft(draft_id), body(), {}
+    for key in ("title", "description", "note"):
+        if key in data:
+            changes[key] = str(data[key] or "").strip()
+    if "title" in changes and not changes["title"]:
+        raise MarktplaatsError("Een titel is verplicht.")
+    if "price" in data:
+        changes["price"] = amount(data.get("price"), "prijs")
+    if "min_bid" in data:
+        changes["min_bid"] = amount(data.get("min_bid"), "minimumbod")
+    if "bidding" in data:
+        changes["bidding"] = bool(data.get("bidding"))
+    if "category" in data:                # one of the options the concept was made with
+        chosen = next((c for c in current.get("category_options") or [] if str(c.get("l2")) == str(data["category"])), None)
+        if not chosen:
+            raise MarktplaatsError("Onbekende categorie.")
+        changes["category"] = chosen
+    price, low = changes.get("price", current.get("price")), changes.get("min_bid", current.get("min_bid"))
+    if price is not None and low is not None and low > price:
+        raise MarktplaatsError("Het minimumbod mag niet hoger zijn dan de prijs.")
+    return jsonify(store.save_draft(current["id"], changes))
+
+
+@app.post("/api/drafts/<draft_id>/place")
+def api_draft_place(draft_id):
+    found = draft(draft_id)
+    if not found.get("price"):
+        raise MarktplaatsError("Vul eerst een prijs in.")
+    return jsonify(worker.enqueue("draft", "concept:" + found["id"], found["title"]))
+
+
+@app.delete("/api/drafts/<draft_id>")
+def api_draft_delete(draft_id):
+    found = draft(draft_id)
+    store.delete_draft(found["id"])
+    log(f"Concept '{found['title']}' verwijderd.")
+    return jsonify({"ok": True})
 
 
 @app.get("/api/history")

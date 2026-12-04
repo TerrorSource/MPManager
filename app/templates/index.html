@@ -82,6 +82,7 @@
 </header>
 <nav>
   <button data-tab="ads" class="on">Advertenties</button>
+  <button data-tab="drafts">Concepten</button>
   <button data-tab="watch">Zoekopdrachten</button>
   <button data-tab="settings">Instellingen</button>
   <button data-tab="backups">Backups</button>
@@ -110,9 +111,13 @@
       <button class="b primary" onclick="bulk('repost', this)">Herplaatsen</button>
       <button class="b danger" onclick="bulk('delete', this)">Verwijderen</button>
       <button class="b" onclick="pickAll(false)">Selectie wissen</button>
-      <span class="mute">Ze worden één voor één uitgevoerd, met wachttijd ertussen.</span>
+      <span class="mute">Backuppen en herplaatsen gaan één voor één met wachttijd ertussen; verwijderen gebeurt direct.</span>
     </div>
     <div id="adsList"></div>
+  </section>
+  <section id="drafts" hidden>
+    <p class="mute">Advertenties die klaarstaan maar nog niet online zijn. Vul de prijs in en klik <i>Plaatsen</i>; het concept gaat dan via de wachtrij online en verdwijnt hier.</p>
+    <div id="draftList"></div>
   </section>
   <section id="backups" hidden><div id="backupList"></div></section>
   <section id="watch" hidden>
@@ -210,7 +215,7 @@
       <p class="mute">Backuppen, herplaatsen en verwijderen van je eigen advertenties.</p>
       <div class="grid">
         <label for="s_dry_run">Proefmodus: herplaatsen en verwijderen alleen voorbereiden</label><input type="checkbox" id="s_dry_run">
-        <label for="s_manual_delay_min">Wachttijd na een klik op Herplaatsen, Plaatsen of Verwijderen: minimaal (seconden)</label><input type="number" min="0" id="s_manual_delay_min">
+        <label for="s_manual_delay_min">Wachttijd na een klik op Herplaatsen, Prijs aanpassen of Plaatsen: minimaal (seconden)</label><input type="number" min="0" id="s_manual_delay_min">
         <label for="s_manual_delay_max">… en maximaal (seconden)</label><input type="number" min="0" id="s_manual_delay_max">
       </div>
 
@@ -379,7 +384,7 @@ async function status() {
 
 // ---- wachtrij ----
 let jobTimer = null, lastActive = 0, jobsShown = [], jobsDismissedUpTo = 0;
-const QUEUE_TABS = ['ads', 'history'];
+const QUEUE_TABS = ['ads', 'drafts', 'history'];
 function showJobsCard() { $('jobsCard').hidden = !QUEUE_TABS.includes(currentTab) || !jobsShown.length; }
 function dismissJobs() { jobsDismissedUpTo = Math.max(0, ...jobsShown.map(j => j.id)); jobsShown = []; showJobsCard(); }
 async function loadJobs() {
@@ -455,11 +460,16 @@ function pickAll(on) {
 const bulk = (action, btn) => busy(btn, async () => {
   const chosen = ads.filter(a => picked.has(a.item_id)), n = chosen.length;
   const ask = {repost: `${n} advertenties worden opnieuw geplaatst en de oude daarna verwijderd. Biedingen, bewaarders en weergaven vervallen. Doorgaan?`,
-               delete: `${n} advertenties van ${siteName} verwijderen?`}[action];
+               delete: `${n} advertenties van ${siteName} verwijderen? Advertenties zonder backup krijgen er eerst een.`}[action];
   if (ask && !dryRun && !confirm(ask)) return;
   const r = await queue('/api/ads/bulk', {action, ads: chosen.map(a => ({item_id: a.item_id, title: a.title}))});
-  toast(`${r.queued} in de wachtrij gezet` + (dryRun && action !== 'backup' ? ' (proefmodus: alleen voorbereid)' : ''));
   pickAll(false);
+  if (action === 'delete') {
+    toast((r.dry_run ? `Proefmodus: ${r.done} niet verwijderd (backups wel gemaakt)` : `${r.done} verwijderd`)
+      + (r.failed.length ? `; ${r.failed.length} mislukt: ` + r.failed.join('; ') : ''), r.failed.length > 0);
+    return loadAds();
+  }
+  toast(`${r.queued} in de wachtrij gezet` + (dryRun && action !== 'backup' ? ' (proefmodus: alleen voorbereid)' : ''));
 });
 const backup = (i, btn) => busy(btn, () => queue(`/api/ads/${ads[i].item_id}/backup`, {title: ads[i].title}));
 const backupAll = btn => busy(btn, async () => { const r = await queue('/api/backup-all'); toast(`${r.queued} backups in de wachtrij`); });
@@ -503,11 +513,71 @@ const submitAdjust = ev => { ev.preventDefault(); busy($('adjBtn'), async () => 
 }); };
 
 const removeAd = (i, btn) => busy(btn, async () => {
-  if (!dryRun && !confirm(`"${ads[i].title}" van ${siteName} verwijderen?`)) return;
-  await queue(`/api/ads/${ads[i].item_id}/delete`, {title: ads[i].title});
+  if (!dryRun && !confirm(`"${ads[i].title}" van ${siteName} verwijderen? Als er nog geen backup is, wordt die eerst gemaakt.`)) return;
+  const r = await queue(`/api/ads/${ads[i].item_id}/delete`, {title: ads[i].title});
+  const first = r.message.startsWith('backup') ? ', eerst backup gemaakt' : r.message.startsWith('alleen') ? ', alleen een onvolledige backup mogelijk' : '';
+  toast((r.dry_run ? 'Proefmodus: niet verwijderd' : 'Verwijderd') + first);
+  loadAds();
 });
 const exclude = (i, btn) => busy(btn, async () => {
   await api(`/api/ads/${ads[i].item_id}/exclude`, 'POST', {excluded: !ads[i].excluded}); loadAds();
+});
+
+// ---- concepten ----
+let drafts = [], draftOpen = new Set();
+const amountText = v => v == null ? '' : String(v).replace('.', ',');
+async function loadDrafts() {
+  drafts = (await api('/api/drafts')).drafts;
+  $('draftList').innerHTML = drafts.map((d, i) => `
+    <div class="card" style="padding:10px 12px">
+      <div class="row" style="border:0; padding:0; margin:0">
+        <img src="/api/drafts/${esc(d.id)}/photo/1" alt="" loading="lazy">
+        <div class="info">
+          <b>${esc(d.title)}</b>
+          <small>${esc((d.category || {}).label)} · ${esc(d.condition)} · ${d.photos} foto's · ${esc(d.delivery)}</small>
+          ${d.note ? `<br><small><span class="tag warn">${esc(d.note)}</span></small>` : ''}
+        </div>
+        <div class="acts fields">
+          <label class="mute">Prijs € <input id="dp${i}" inputmode="decimal" style="width:110px; min-width:0" value="${esc(amountText(d.price))}"></label>
+          <label class="mute"><input type="checkbox" id="db${i}" style="min-width:0" ${d.bidding ? 'checked' : ''}> Bieden</label>
+          <button class="b" onclick="toggleDraft(${i})">${draftOpen.has(d.id) ? 'Sluiten' : 'Bewerken'}</button>
+          <button class="b primary" onclick="placeDraft(${i}, this)">Plaatsen</button>
+        </div>
+      </div>
+      ${draftOpen.has(d.id) ? `<div class="kwedit" style="grid-template-columns:1fr">
+        <label>Titel<input id="dt${i}" maxlength="60" value="${esc(d.title)}"></label>
+        <label>Beschrijving<textarea id="dd${i}" style="min-height:160px; font:inherit">${esc(d.description)}</textarea></label>
+        <label>Categorie<select id="dc${i}">${(d.category_options || [d.category]).map(c =>
+          `<option value="${esc(c.l2)}" ${String(c.l2) === String((d.category || {}).l2) ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label>
+        <label>Bieden vanaf € (leeg = geen minimum)<input id="dm${i}" inputmode="decimal" value="${esc(amountText(d.min_bid))}"></label>
+        <label>Notitie<input id="dn${i}" value="${esc(d.note)}"></label>
+      </div>
+      <div class="bar" style="margin:10px 0 0">
+        <button class="b primary" onclick="saveDraft(${i}, this)">Opslaan</button>
+        <button class="b danger" onclick="dropDraft(${i}, this)">Concept verwijderen</button>
+      </div>` : ''}
+    </div>`).join('') || '<p>Geen concepten.</p>';
+}
+function draftData(i) {
+  const data = {price: $('dp' + i).value.trim(), bidding: $('db' + i).checked};
+  if (draftOpen.has(drafts[i].id))
+    Object.assign(data, {title: $('dt' + i).value, description: $('dd' + i).value, category: $('dc' + i).value,
+                         min_bid: $('dm' + i).value.trim(), note: $('dn' + i).value});
+  return data;
+}
+const toggleDraft = i => { draftOpen.has(drafts[i].id) ? draftOpen.delete(drafts[i].id) : draftOpen.add(drafts[i].id); loadDrafts(); };
+const saveDraft = (i, btn) => busy(btn, async () => { await api(`/api/drafts/${drafts[i].id}`, 'PATCH', draftData(i)); toast('Concept opgeslagen'); loadDrafts(); });
+const placeDraft = (i, btn) => busy(btn, async () => {
+  const d = drafts[i];
+  await api(`/api/drafts/${d.id}`, 'PATCH', draftData(i));
+  if (!dryRun && !confirm(`"${d.title}" op ${siteName} plaatsen?`)) return;
+  await queue(`/api/drafts/${d.id}/place`);
+  toast(dryRun ? 'Proefmodus: wordt alleen voorbereid (zie Logs)' : 'In de wachtrij gezet; annuleren kan nog even');
+  loadDrafts();
+});
+const dropDraft = (i, btn) => busy(btn, async () => {
+  if (!confirm(`Concept "${drafts[i].title}" met de foto's verwijderen? Dit kan niet ongedaan worden.`)) return;
+  await api(`/api/drafts/${drafts[i].id}`, 'DELETE'); draftOpen.delete(drafts[i].id); loadDrafts();
 });
 
 // ---- backups, geschiedenis, log ----
@@ -749,7 +819,7 @@ async function loadNotifications() {
 }
 
 let currentTab = 'ads';
-const loaders = {ads: loadAds, backups: loadBackups, watch: () => { watchView('overview'); }, history: loadHistory, log: loadLog,
+const loaders = {ads: loadAds, drafts: loadDrafts, backups: loadBackups, watch: () => { watchView('overview'); }, history: loadHistory, log: loadLog,
                  settings: loadSettings};
 function openTab(tab) {
   currentTab = loaders[tab] ? tab : 'ads';
