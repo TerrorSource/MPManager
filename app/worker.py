@@ -303,6 +303,20 @@ def restore():
         log(f"Wachtrij hersteld na herstart: {waiting} wachtend" + (f", {cut_off} onderbroken (zie Wachtrij)." if cut_off else "."))
 
 
+def _held_delay(s):
+    """
+    The random wait before a clicked write. The first of a batch only needs
+    1-10 seconds: the full wait spaces writes apart, and there is no previous
+    write to space it from.
+    """
+    delay = random.uniform(s["manual_delay_min"], s["manual_delay_max"])
+    since = time.time() - s["manual_delay_max"]
+    if not any(j["kind"] in HOLD and (j["status"] == "bezig" or j["run_at"] > since)
+               for j in list(_jobs.values())):
+        delay = min(delay, random.uniform(1, 10))
+    return delay
+
+
 def enqueue(kind, item_id, title=None, delay=None, price=None, min_bid=None):
     """Add a job, unless this ad already has one waiting or running."""
     with _lock:
@@ -312,7 +326,7 @@ def enqueue(kind, item_id, title=None, delay=None, price=None, min_bid=None):
         if delay is None:
             s = store.settings()
             hold = kind in HOLD and not s["dry_run"]
-            delay = random.uniform(s["manual_delay_min"], s["manual_delay_max"]) if hold else 0
+            delay = _held_delay(s) if hold else 0
         job = {"id": next(_ids), "kind": kind, "label": KINDS[kind], "item_id": item_id,
                "title": title or (store.read_meta(item_id) or {}).get("title") or item_id,
                "status": "wacht", "message": "", "created": time.time(), "run_at": time.time() + delay,
@@ -335,7 +349,7 @@ def enqueue_many(kind, items):
     delay, queued = 0, []
     for item_id, title in items:
         if hold:
-            delay += random.uniform(s["manual_delay_min"], s["manual_delay_max"])
+            delay += _held_delay(s)
         queued.append(enqueue(kind, item_id, title, delay=delay))
     return queued
 

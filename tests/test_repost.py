@@ -306,7 +306,11 @@ def test_several_ads_at_once_are_spaced_out(mp, monkeypatch):
     store.save_settings({"manual_delay_min": 30, "manual_delay_max": 30})
     now = time.time()
     queued = worker.enqueue_many("repost", [("m600", "a"), ("m601", "b"), ("m602", "c")])
-    assert [round(j["run_at"] - now, -1) for j in queued] == [30, 60, 90]
+    first = queued[0]["run_at"] - now
+    assert 1 <= first <= 11                                  # the first of a batch: 1-10 seconds
+    assert [round(j["run_at"] - now - first) for j in queued[1:]] == [30, 60]
+    later = worker.enqueue("repost", "m605", "f")            # a click while those wait: the full wait
+    assert round(later["run_at"] - time.time()) == 30
     store.save_settings({"dry_run": True})
     monkeypatch.setattr(worker, "_jobs", {})
     assert all(j["run_at"] - time.time() < 1 for j in worker.enqueue_many("repost", [("m603", "d"), ("m604", "e")]))

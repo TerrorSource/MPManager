@@ -235,7 +235,8 @@ Herplaatsen, prijs aanpassen, plaatsen uit een backup en backuppen gaan door een
 wachtrij, één tegelijk. Na een klik op *Herplaatsen*, *Prijs aanpassen* of
 *Plaatsen* wacht de opdracht eerst een willekeurige 30–90 seconden
 (instelbaar); in die tijd kun je hem nog annuleren. Zo komen klikken nooit als
-één stoot bij de site aan.
+één stoot bij de site aan. De eerste van een reeks wacht maar 1–10 seconden:
+er is dan nog niets om hem van los te houden.
 
 De wachtrij staat op schijf. Na een herstart wacht wat wachtte gewoon verder.
 Een opdracht die op dat moment bezig was iets te veranderen wordt niet opnieuw
