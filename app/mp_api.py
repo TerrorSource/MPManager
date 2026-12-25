@@ -521,6 +521,13 @@ class Marktplaats:
         return {"item_id": item_id, "listing": listing, "form": form,
                 "site": self.site, "url": f"{self.base}/seller/view/{item_id}"}
 
+    def buyer_protection(self, item_id):
+        """Whether "Kopersbescherming" is on for this ad right now. Only the ad's own page tells, the list does not."""
+        listing = self._page(f"/seller/view/{item_id}")[0].get("listing") or {}
+        if "isBuyerProtectionActiveOnListing" not in listing:
+            raise MarktplaatsError(f"{item_id}: {self.site_name} vermeldt niet of Kopersbescherming aan staat")
+        return bool(listing["isBuyerProtectionActiveOnListing"])
+
     def download_photo(self, url):
         """The original upload: the CDN serves it when the size rule is left off."""
         if url.startswith("//"):
@@ -619,8 +626,7 @@ class Marktplaats:
         if method:
             fields.append(("deliveryMethod", method))
         if method and method != "Ophalen" and ns.get("isShippingAvailable"):
-            if (s.get("buyerProtectionConfig") or {}).get("value"):
-                fields.append(("buyerProtectionAllowed", "on"))
+            # "Kopersbescherming toevoegen?" stays off on purpose: an unticked box is not sent.
             for carrier in s.get("shippingMethods") or []:
                 if carrier.get("isSelected"):
                     fields.append(("shippingMethod", carrier["id"]))
@@ -686,8 +692,7 @@ class Marktplaats:
             "shipping": {"deliveryMethods": [{"type": draft.get("delivery") or "Ophalen of Verzenden", "selected": True}],
                          "shippingMethods": [{**m, "isSelected": m.get("id") in carriers} for m in ns.get("shippingMethods") or []],
                          "shippingPackages": [{**p, "isSelected": p.get("id") == draft.get("package")}
-                                              for p in ns.get("shippingPackages") or []],
-                         "buyerProtectionConfig": ns.get("buyerProtectionConfig") or {}},
+                                              for p in ns.get("shippingPackages") or []]},
             "contacts": new.get("contacts") or {},
         }
 
@@ -775,7 +780,7 @@ class Marktplaats:
         """
         Save the ad with another price through its edit form, so it keeps its
         views, favourites and place in the list. Everything else is sent back
-        exactly as the form holds it.
+        exactly as the form holds it, except Kopersbescherming: that goes off.
         """
         cfg, page = self._page(f"/plaats/{item_id}/edit")
         form = cfg.get("reactData") or {}

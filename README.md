@@ -120,7 +120,8 @@ de sleutel kwijt, dan log je opnieuw in.
 - **Advertenties**: je live advertenties, met per stuk *Backup*, *Herplaatsen*,
   *Herplaatsen + aanpassen*, *Prijs aanpassen*, *Uitsluiten* en *Verwijderen*.
   Vink er meerdere aan om ze in één keer te backuppen, herplaatsen of
-  verwijderen.
+  verwijderen. Staat *Kopersbescherming* bij een advertentie aan, dan staat er
+  een waarschuwing bij; de tool zelf vinkt het nooit aan.
 - **Concepten**: advertenties die klaarstaan maar nog niet online zijn. Vul de
   prijs in en klik *Plaatsen*.
 - **Backups**: wat er op schijf staat. Downloaden als zip, of als nieuwe
@@ -185,7 +186,8 @@ zo'n map neer te zetten.
 
 Verandert de prijs van de advertentie zelf, via het wijzig-formulier van de
 site. De advertentie blijft staan, met zijn weergaven en bewaarders. Alle
-andere gegevens worden ongewijzigd teruggestuurd, en daarna controleert de tool
+andere gegevens worden ongewijzigd teruggestuurd (alleen *Kopersbescherming*
+gaat uit als dat aan stond), en daarna controleert de tool
 op de site of de nieuwe prijs er staat. Net als bij *Herplaatsen + aanpassen*
 kun je bij bieden ook *bieden vanaf* aanpassen.
 

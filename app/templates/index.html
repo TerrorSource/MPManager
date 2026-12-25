@@ -426,6 +426,7 @@ async function loadAds() {
           <b><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a></b>
           <small>${esc(priceText(a))} · ${esc(a.category)} · ${esc(a.views)}× bekeken${a.age_days != null ? ' · ' + a.age_days + ' dagen online' : ''} · verloopt ${esc(a.expires)}</small><br>
           <small>${a.backed_up_at ? 'Backup van ' + when(a.backed_up_at) : 'Nog geen backup'}${a.auto_skip ? ' · automatisch herplaatsen slaat over: ' + esc(a.auto_skip) : ''}</small>
+          <div data-protection="${esc(a.item_id)}" hidden><span class="tag warn" title="Uitzetten: kies Prijs aanpassen en bevestig dezelfde prijs, of haal het vinkje weg op de site.">Let op: Kopersbescherming staat aan</span></div>
         </div>
         <div class="acts">
           <button class="b" onclick="backup(${i}, this)">Backup</button>
@@ -436,8 +437,23 @@ async function loadAds() {
           <button class="b danger" onclick="removeAd(${i}, this)">Verwijderen</button>
         </div>
       </div>`).join('') || '<p>Geen advertenties gevonden.</p>';
-    showPicked();
+    showPicked(); checkProtection(ads);
   } catch (e) { $('adsInfo').textContent = ''; $('adsList').innerHTML = `<p>${esc(e.message)}</p>`; }
+}
+// The list does not say whether Kopersbescherming is on; ask per ad, one at a time.
+async function checkProtection(list) {
+  const info = text => { $('adsInfo').textContent = `${list.length} advertenties${text}`; };
+  let on = 0, failed = 0;
+  for (const [n, a] of list.entries()) {
+    if (ads !== list) return;                 // the list was loaded again
+    info(` · Kopersbescherming controleren (${n + 1}/${list.length})…`);
+    try {
+      const r = await api(`/api/ads/${a.item_id}/protection`);
+      if (ads !== list) return;
+      if (r.on) { on++; document.querySelector(`[data-protection="${a.item_id}"]`).hidden = false; }
+    } catch (e) { failed++; }
+  }
+  if (ads === list) info((on ? ` · let op: bij ${on} staat Kopersbescherming aan` : '') + (failed ? ` · Kopersbescherming niet te controleren bij ${failed}` : ''));
 }
 
 // ---- meerdere tegelijk ----

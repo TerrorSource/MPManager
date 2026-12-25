@@ -434,6 +434,34 @@ def test_draft_is_placed_once_it_has_a_price_and_then_removed(mp):
         store.load_draft("../config")
 
 
+def test_buyer_protection_is_never_ticked():
+    client = mp_api.Marktplaats(store.CONFIG_DIR + "/state-test7.json")
+    shipping = {"isShippingAvailable": True, "deliveryMethods": [{"type": "Ophalen of Verzenden", "selected": True}],
+                "shippingMethods": [{"id": "postnl", "isSelected": True}],
+                "buyerProtectionConfig": {"enabled": True, "value": True, "mandatory": False}}
+    names = [k for k, _ in client.build_fields({"shipping": shipping}, {"shipping": shipping}, "9", [])]
+    assert "shippingMethod" in names and "buyerProtectionAllowed" not in names
+
+
+def test_buyer_protection_is_read_live_and_only_off_is_remembered(monkeypatch):
+    import app
+    site, asked = {"m1": True, "m2": False}, []
+
+    def page(path, params=None):
+        asked.append(path)
+        listing = {"isBuyerProtectionActiveOnListing": site[path[-2:]]} if path[-2:] in site else {"title": "x"}
+        return {"listing": listing}, None
+
+    monkeypatch.setattr(app.client, "_page", page)
+    get = lambda item_id: app.app.test_client().get(f"/api/ads/{item_id}/protection")     # noqa: E731
+    assert get("m1").json == {"on": True} and get("m2").json == {"on": False}
+    site["m1"] = False                                    # switched off on the site: the warning goes at once
+    assert get("m1").json == {"on": False}
+    asked.clear()
+    assert get("m2").json == {"on": False} and asked == []
+    assert get("m3").status_code == 502                   # unknown is not the same as off
+
+
 def test_draft_form_matches_attributes_and_shipping_of_the_category():
     client = mp_api.Marktplaats(store.CONFIG_DIR + "/state-test6.json")
     new = {"adDetails": {"locale": "nl-NL"}, "category": {"l1Id": "504", "l2Id": "1622"},

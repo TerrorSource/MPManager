@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import time
 import zipfile
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, session
@@ -276,6 +277,20 @@ def api_ads():
             "auto_skip": worker.skip_reason(raw, s) if s["auto_repost"] else None,
         })
     return jsonify({"ads": ads})
+
+
+_protection_off = {}         # item_id -> when it was last seen off; "on" is never kept, so the warning goes once it is off
+
+
+@app.get("/api/ads/<item_id>/protection")
+def api_protection(item_id):
+    """One page of the site per ad, so the page asks this after the list is shown."""
+    on = False
+    if time.time() - _protection_off.get(item(item_id), 0) > 3600:
+        on = client.buyer_protection(item_id)
+        if not on:
+            _protection_off[item_id] = time.time()
+    return jsonify({"on": on})
 
 
 def queued(kind, item_id, title=None):
